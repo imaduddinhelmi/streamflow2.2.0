@@ -65,7 +65,7 @@ class Playlist {
               return reject(err);
             }
             playlist.videos = videos;
-            
+
             db.all(
               `SELECT v.*, pa.position 
                FROM playlist_audios pa 
@@ -106,19 +106,19 @@ class Playlist {
   static update(id, playlistData) {
     const fields = [];
     const values = [];
-    
+
     Object.entries(playlistData).forEach(([key, value]) => {
       if (key !== 'id' && key !== 'user_id') {
         fields.push(`${key} = ?`);
         values.push(value);
       }
     });
-    
+
     fields.push('updated_at = CURRENT_TIMESTAMP');
     values.push(id);
 
     const query = `UPDATE playlists SET ${fields.join(', ')} WHERE id = ?`;
-    
+
     return new Promise((resolve, reject) => {
       db.run(query, values, function (err) {
         if (err) {
@@ -131,11 +131,28 @@ class Playlist {
 
   static delete(id) {
     return new Promise((resolve, reject) => {
-      db.run('DELETE FROM playlists WHERE id = ?', [id], function (err) {
+      // First, delete related playlist_videos
+      db.run('DELETE FROM playlist_videos WHERE playlist_id = ?', [id], (err) => {
         if (err) {
-          return reject(err);
+          console.error('Error deleting playlist videos:', err.message);
+          // Continue anyway, the playlist might not have videos
         }
-        resolve({ deleted: this.changes > 0 });
+
+        // Then, delete related playlist_audios
+        db.run('DELETE FROM playlist_audios WHERE playlist_id = ?', [id], (err) => {
+          if (err) {
+            console.error('Error deleting playlist audios:', err.message);
+            // Continue anyway, the playlist might not have audios
+          }
+
+          // Finally, delete the playlist itself
+          db.run('DELETE FROM playlists WHERE id = ?', [id], function (err) {
+            if (err) {
+              return reject(err);
+            }
+            resolve({ deleted: this.changes > 0 });
+          });
+        });
       });
     });
   }
@@ -175,7 +192,7 @@ class Playlist {
     return new Promise((resolve, reject) => {
       db.serialize(() => {
         db.run('BEGIN TRANSACTION');
-        
+
         let completed = 0;
         let hasError = false;
 
@@ -189,7 +206,7 @@ class Playlist {
                 db.run('ROLLBACK');
                 return reject(err);
               }
-              
+
               completed++;
               if (completed === videoPositions.length && !hasError) {
                 db.run('COMMIT', (err) => {

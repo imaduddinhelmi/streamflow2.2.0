@@ -75,6 +75,25 @@ const imageFilter = (req, file, cb) => {
   }
 };
 
+const backupStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, paths.avatars); // Use avatars folder temporarily for backup files
+  },
+  filename: (req, file, cb) => {
+    const uniqueFilename = getUniqueFilename(file.originalname);
+    cb(null, uniqueFilename);
+  }
+});
+
+const jsonFilter = (req, file, cb) => {
+  const fileExt = path.extname(file.originalname).toLowerCase();
+  if (file.mimetype === 'application/json' || fileExt === '.json') {
+    cb(null, true);
+  } else {
+    cb(new Error('Only .json format is allowed'), false);
+  }
+};
+
 const uploadVideo = multer({
   storage: videoStorage,
   fileFilter: videoFilter
@@ -95,9 +114,15 @@ const uploadThumbnail = multer({
   fileFilter: imageFilter
 });
 
+const uploadBackup = multer({
+  storage: backupStorage,
+  fileFilter: jsonFilter
+});
+
 module.exports = {
   uploadVideo,
   uploadAudio,
   upload,
-  uploadThumbnail
+  uploadThumbnail,
+  uploadBackup
 };

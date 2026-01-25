@@ -22,7 +22,7 @@ const rateLimit = require('express-rate-limit');
 const User = require('./models/User');
 const { db, checkIfUsersExist, initializeDatabase } = require('./db/database');
 const systemMonitor = require('./services/systemMonitor');
-const { uploadVideo, upload, uploadThumbnail, uploadAudio } = require('./middleware/uploadMiddleware');
+const { uploadVideo, upload, uploadThumbnail, uploadAudio, uploadBackup } = require('./middleware/uploadMiddleware');
 const chunkUploadService = require('./services/chunkUploadService');
 const audioConverter = require('./services/audioConverter');
 const { ensureDirectories } = require('./utils/storage');
@@ -95,9 +95,9 @@ app.locals.helpers = {
   },
   formatDateTime: function (isoString) {
     if (!isoString) return '--';
-    
+
     const utcDate = new Date(isoString);
-    
+
     return utcDate.toLocaleString('en-US', {
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       year: 'numeric',
@@ -217,12 +217,12 @@ const isAdmin = async (req, res, next) => {
     if (!req.session.userId) {
       return res.redirect('/login');
     }
-    
+
     const user = await User.findById(req.session.userId);
     if (!user || user.user_role !== 'admin') {
       return res.redirect('/dashboard');
     }
-    
+
     req.user = user;
     next();
   } catch (error) {
@@ -283,10 +283,10 @@ app.get('/login', async (req, res) => {
     if (!usersExist) {
       return res.redirect('/setup-account');
     }
-    
+
     const AppSettings = require('./models/AppSettings');
     const recaptchaSettings = await AppSettings.getRecaptchaSettings();
-    
+
     res.render('login', {
       title: 'Login',
       error: null,
@@ -304,11 +304,11 @@ app.get('/login', async (req, res) => {
 app.post('/login', loginDelayMiddleware, loginLimiter, async (req, res) => {
   const { username, password } = req.body;
   const recaptchaResponse = req.body['g-recaptcha-response'];
-  
+
   try {
     const AppSettings = require('./models/AppSettings');
     const recaptchaSettings = await AppSettings.getRecaptchaSettings();
-    
+
     if (recaptchaSettings.hasKeys && recaptchaSettings.enabled) {
       if (!recaptchaResponse) {
         return res.render('login', {
@@ -317,17 +317,17 @@ app.post('/login', loginDelayMiddleware, loginLimiter, async (req, res) => {
           recaptchaSiteKey: recaptchaSettings.siteKey
         });
       }
-      
+
       const { decrypt } = require('./utils/encryption');
       const secretKey = decrypt(recaptchaSettings.secretKey);
-      
+
       const axios = require('axios');
       const verifyResponse = await axios.post(
         'https://www.google.com/recaptcha/api/siteverify',
         `secret=${encodeURIComponent(secretKey)}&response=${encodeURIComponent(recaptchaResponse)}`,
         { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
       );
-      
+
       if (!verifyResponse.data.success) {
         return res.render('login', {
           title: 'Login',
@@ -336,7 +336,7 @@ app.post('/login', loginDelayMiddleware, loginLimiter, async (req, res) => {
         });
       }
     }
-    
+
     const user = await User.findByUsername(username);
     if (!user) {
       return res.render('login', {
@@ -353,7 +353,7 @@ app.post('/login', loginDelayMiddleware, loginLimiter, async (req, res) => {
         recaptchaSiteKey: recaptchaSettings.hasKeys && recaptchaSettings.enabled ? recaptchaSettings.siteKey : null
       });
     }
-    
+
     if (user.status !== 'active') {
       return res.render('login', {
         title: 'Login',
@@ -361,7 +361,7 @@ app.post('/login', loginDelayMiddleware, loginLimiter, async (req, res) => {
         recaptchaSiteKey: recaptchaSettings.hasKeys && recaptchaSettings.enabled ? recaptchaSettings.siteKey : null
       });
     }
-    
+
     req.session.userId = user.id;
     req.session.username = user.username;
     req.session.avatar_path = user.avatar_path;
@@ -390,10 +390,10 @@ app.get('/signup', async (req, res) => {
     if (!usersExist) {
       return res.redirect('/setup-account');
     }
-    
+
     const AppSettings = require('./models/AppSettings');
     const recaptchaSettings = await AppSettings.getRecaptchaSettings();
-    
+
     res.render('signup', {
       title: 'Sign Up',
       error: null,
@@ -414,11 +414,11 @@ app.get('/signup', async (req, res) => {
 app.post('/signup', upload.single('avatar'), async (req, res) => {
   const { username, password, confirmPassword, user_role, status } = req.body;
   const recaptchaResponse = req.body['g-recaptcha-response'];
-  
+
   try {
     const AppSettings = require('./models/AppSettings');
     const recaptchaSettings = await AppSettings.getRecaptchaSettings();
-    
+
     if (recaptchaSettings.hasKeys && recaptchaSettings.enabled) {
       if (!recaptchaResponse) {
         return res.render('signup', {
@@ -428,17 +428,17 @@ app.post('/signup', upload.single('avatar'), async (req, res) => {
           recaptchaSiteKey: recaptchaSettings.siteKey
         });
       }
-      
+
       const { decrypt } = require('./utils/encryption');
       const secretKey = decrypt(recaptchaSettings.secretKey);
-      
+
       const axios = require('axios');
       const verifyResponse = await axios.post(
         'https://www.google.com/recaptcha/api/siteverify',
         `secret=${encodeURIComponent(secretKey)}&response=${encodeURIComponent(recaptchaResponse)}`,
         { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
       );
-      
+
       if (!verifyResponse.data.success) {
         return res.render('signup', {
           title: 'Sign Up',
@@ -448,7 +448,7 @@ app.post('/signup', upload.single('avatar'), async (req, res) => {
         });
       }
     }
-    
+
     if (!username || !password) {
       return res.render('signup', {
         title: 'Sign Up',
@@ -657,7 +657,7 @@ app.get('/welcome-bypass', (req, res) => {
 app.get('/welcome/continue', isAuthenticated, async (req, res) => {
   try {
     await new Promise((resolve, reject) => {
-      db.run('UPDATE users SET welcome_shown = 1 WHERE id = ?', [req.session.userId], function(err) {
+      db.run('UPDATE users SET welcome_shown = 1 WHERE id = ?', [req.session.userId], function (err) {
         if (err) reject(err);
         else resolve();
       });
@@ -680,13 +680,13 @@ app.get('/dashboard', isAuthenticated, async (req, res) => {
     const hasYoutubeCredentials = !!(user.youtube_client_id && user.youtube_client_secret);
     const isYoutubeConnected = youtubeChannels.length > 0;
     const defaultChannel = youtubeChannels.find(c => c.is_default) || youtubeChannels[0];
-    
+
     const initialStreamsData = await Stream.findAllPaginated(req.session.userId, {
       page: 1,
       limit: 10,
       search: ''
     });
-    
+
     res.render('dashboard', {
       title: 'Dashboard',
       active: 'dashboard',
@@ -726,7 +726,7 @@ app.get('/settings', isAuthenticated, async (req, res) => {
       req.session.destroy();
       return res.redirect('/login');
     }
-    
+
     const { decrypt } = require('./utils/encryption');
     const YoutubeChannel = require('./models/YoutubeChannel');
     const AppSettings = require('./models/AppSettings');
@@ -734,9 +734,9 @@ app.get('/settings', isAuthenticated, async (req, res) => {
     const youtubeChannels = await YoutubeChannel.findAll(req.session.userId);
     const isYoutubeConnected = youtubeChannels.length > 0;
     const defaultChannel = youtubeChannels.find(c => c.is_default) || youtubeChannels[0];
-    
+
     const recaptchaSettings = await AppSettings.getRecaptchaSettings();
-    
+
     res.render('settings', {
       title: 'Settings',
       active: 'settings',
@@ -882,7 +882,7 @@ app.delete('/api/history/:id', isAuthenticated, async (req, res) => {
 app.get('/users', isAdmin, async (req, res) => {
   try {
     const users = await User.findAll();
-    
+
     const usersWithStats = await Promise.all(users.map(async (user) => {
       const videoStats = await new Promise((resolve, reject) => {
         db.get(
@@ -895,29 +895,29 @@ app.get('/users', isAdmin, async (req, res) => {
           }
         );
       });
-      
+
       const streamStats = await new Promise((resolve, reject) => {
-         db.get(
-           `SELECT COUNT(*) as count FROM streams WHERE user_id = ?`,
-           [user.id],
-           (err, row) => {
-             if (err) reject(err);
-             else resolve(row);
-           }
-         );
-       });
-       
-       const activeStreamStats = await new Promise((resolve, reject) => {
-         db.get(
-           `SELECT COUNT(*) as count FROM streams WHERE user_id = ? AND status = 'live'`,
-           [user.id],
-           (err, row) => {
-             if (err) reject(err);
-             else resolve(row);
-           }
-         );
-       });
-      
+        db.get(
+          `SELECT COUNT(*) as count FROM streams WHERE user_id = ?`,
+          [user.id],
+          (err, row) => {
+            if (err) reject(err);
+            else resolve(row);
+          }
+        );
+      });
+
+      const activeStreamStats = await new Promise((resolve, reject) => {
+        db.get(
+          `SELECT COUNT(*) as count FROM streams WHERE user_id = ? AND status = 'live'`,
+          [user.id],
+          (err, row) => {
+            if (err) reject(err);
+            else resolve(row);
+          }
+        );
+      });
+
       const formatFileSize = (bytes) => {
         if (bytes === 0) return '0 B';
         const k = 1024;
@@ -925,16 +925,16 @@ app.get('/users', isAdmin, async (req, res) => {
         const i = Math.floor(Math.log(bytes) / Math.log(k));
         return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
       };
-      
+
       return {
-         ...user,
-         videoCount: videoStats.count,
-         totalVideoSize: videoStats.totalSize > 0 ? formatFileSize(videoStats.totalSize) : null,
-         streamCount: streamStats.count,
-         activeStreamCount: activeStreamStats.count
-       };
+        ...user,
+        videoCount: videoStats.count,
+        totalVideoSize: videoStats.totalSize > 0 ? formatFileSize(videoStats.totalSize) : null,
+        streamCount: streamStats.count,
+        activeStreamCount: activeStreamStats.count
+      };
     }));
-    
+
     res.render('users', {
       title: 'User Management',
       active: 'users',
@@ -954,7 +954,7 @@ app.get('/users', isAdmin, async (req, res) => {
 app.post('/api/users/status', isAdmin, async (req, res) => {
   try {
     const { userId, status } = req.body;
-    
+
     if (!userId || !status || !['active', 'inactive'].includes(status)) {
       return res.status(400).json({
         success: false,
@@ -978,7 +978,7 @@ app.post('/api/users/status', isAdmin, async (req, res) => {
     }
 
     await User.updateStatus(userId, status);
-    
+
     res.json({
       success: true,
       message: `User ${status === 'active' ? 'activated' : 'deactivated'} successfully`
@@ -995,7 +995,7 @@ app.post('/api/users/status', isAdmin, async (req, res) => {
 app.post('/api/users/role', isAdmin, async (req, res) => {
   try {
     const { userId, role } = req.body;
-    
+
     if (!userId || !role || !['admin', 'member'].includes(role)) {
       return res.status(400).json({
         success: false,
@@ -1019,7 +1019,7 @@ app.post('/api/users/role', isAdmin, async (req, res) => {
     }
 
     await User.updateRole(userId, role);
-    
+
     res.json({
       success: true,
       message: `User role updated to ${role} successfully`
@@ -1036,7 +1036,7 @@ app.post('/api/users/role', isAdmin, async (req, res) => {
 app.post('/api/users/delete', isAdmin, async (req, res) => {
   try {
     const { userId } = req.body;
-    
+
     if (!userId) {
       return res.status(400).json({
         success: false,
@@ -1060,7 +1060,7 @@ app.post('/api/users/delete', isAdmin, async (req, res) => {
     }
 
     await User.delete(userId);
-    
+
     res.json({
       success: true,
       message: 'User deleted successfully'
@@ -1077,7 +1077,7 @@ app.post('/api/users/delete', isAdmin, async (req, res) => {
 app.post('/api/users/update', isAdmin, upload.single('avatar'), async (req, res) => {
   try {
     const { userId, username, role, status, password, diskLimit } = req.body;
-    
+
     if (!userId) {
       return res.status(400).json({
         success: false,
@@ -1112,7 +1112,7 @@ app.post('/api/users/update', isAdmin, upload.single('avatar'), async (req, res)
     }
 
     await User.updateProfile(userId, updateData);
-    
+
     res.json({
       success: true,
       message: 'User updated successfully'
@@ -1129,7 +1129,7 @@ app.post('/api/users/update', isAdmin, upload.single('avatar'), async (req, res)
 app.post('/api/users/create', isAdmin, upload.single('avatar'), async (req, res) => {
   try {
     const { username, role, status, password, diskLimit } = req.body;
-    
+
     if (!username || !password) {
       return res.status(400).json({
         success: false,
@@ -1160,7 +1160,7 @@ app.post('/api/users/create', isAdmin, upload.single('avatar'), async (req, res)
     };
 
     const result = await User.create(userData);
-    
+
     res.json({
       success: true,
       message: 'User created successfully',
@@ -1453,7 +1453,7 @@ app.post('/upload/video', isAuthenticated, uploadVideo.single('video'), async (r
   try {
     console.log('Upload request received:', req.file);
     console.log('Session userId for upload:', req.session.userId);
-    
+
     if (!req.file) {
       return res.status(400).json({ error: 'No video file provided' });
     }
@@ -1492,9 +1492,9 @@ app.post('/upload/video', isAuthenticated, uploadVideo.single('video'), async (r
     });
   } catch (error) {
     console.error('Upload error details:', error);
-    res.status(500).json({ 
+    res.status(500).json({
       error: 'Failed to upload video',
-      details: error.message 
+      details: error.message
     });
   }
 });
@@ -1502,20 +1502,20 @@ app.post('/api/videos/upload', isAuthenticated, (req, res, next) => {
   uploadVideo.single('video')(req, res, (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(413).json({ 
-          success: false, 
-          error: 'File too large. Maximum size is 50GB.' 
+        return res.status(413).json({
+          success: false,
+          error: 'File too large. Maximum size is 50GB.'
         });
       }
       if (err.code === 'LIMIT_UNEXPECTED_FILE') {
-        return res.status(400).json({ 
-          success: false, 
-          error: 'Unexpected file field.' 
+        return res.status(400).json({
+          success: false,
+          error: 'Unexpected file field.'
         });
       }
-      return res.status(400).json({ 
-        success: false, 
-        error: err.message 
+      return res.status(400).json({
+        success: false,
+        error: err.message
       });
     }
     next();
@@ -1523,9 +1523,9 @@ app.post('/api/videos/upload', isAuthenticated, (req, res, next) => {
 }, async (req, res) => {
   try {
     if (!req.file) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'No video file provided' 
+      return res.status(400).json({
+        success: false,
+        error: 'No video file provided'
       });
     }
 
@@ -1616,9 +1616,9 @@ app.post('/api/videos/upload', isAuthenticated, (req, res, next) => {
     });
   } catch (error) {
     console.error('Upload error details:', error);
-    res.status(500).json({ 
+    res.status(500).json({
       error: 'Failed to upload video',
-      details: error.message 
+      details: error.message
     });
   }
 });
@@ -1643,14 +1643,14 @@ app.post('/api/audio/upload', isAuthenticated, (req, res, next) => {
   uploadAudio.single('audio')(req, res, (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(413).json({ 
-          success: false, 
-          error: 'File too large. Maximum size is 50GB.' 
+        return res.status(413).json({
+          success: false,
+          error: 'File too large. Maximum size is 50GB.'
         });
       }
-      return res.status(400).json({ 
-        success: false, 
-        error: err.message 
+      return res.status(400).json({
+        success: false,
+        error: err.message
       });
     }
     next();
@@ -1658,9 +1658,9 @@ app.post('/api/audio/upload', isAuthenticated, (req, res, next) => {
 }, async (req, res) => {
   try {
     if (!req.file) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'No audio file provided' 
+      return res.status(400).json({
+        success: false,
+        error: 'No audio file provided'
       });
     }
 
@@ -1710,9 +1710,9 @@ app.post('/api/audio/upload', isAuthenticated, (req, res, next) => {
     });
   } catch (error) {
     console.error('Audio upload error:', error);
-    res.status(500).json({ 
+    res.status(500).json({
       error: 'Failed to upload audio',
-      details: error.message 
+      details: error.message
     });
   }
 });
@@ -1742,9 +1742,9 @@ app.post('/api/videos/chunk/init', isAuthenticated, async (req, res) => {
     }
 
     const info = await chunkUploadService.initUpload(filename, fileSize, totalChunks, req.session.userId);
-    res.json({ 
-      success: true, 
-      uploadId: info.uploadId, 
+    res.json({
+      success: true,
+      uploadId: info.uploadId,
       chunkSize: chunkUploadService.CHUNK_SIZE,
       uploadedChunks: info.uploadedChunks || [],
       resumed: (info.uploadedChunks || []).length > 0
@@ -1905,6 +1905,68 @@ app.delete('/api/videos/chunk/:uploadId', isAuthenticated, async (req, res) => {
     res.status(500).json({ success: false, error: 'Failed to cleanup upload' });
   }
 });
+
+// Delete all videos endpoint - MUST be before /api/videos/:id
+app.delete('/api/videos/delete-all', isAuthenticated, async (req, res) => {
+  try {
+    const userId = req.session.userId;
+
+    // Get all videos for this user
+    const videos = await Video.findAll(userId);
+
+    if (!videos || videos.length === 0) {
+      return res.json({ success: true, message: 'No videos to delete', deletedCount: 0 });
+    }
+
+    let deletedCount = 0;
+    let errors = [];
+
+    for (const video of videos) {
+      try {
+        // Delete video file
+        if (video.filepath) {
+          const videoPath = path.join(__dirname, 'public', video.filepath);
+          if (fs.existsSync(videoPath)) {
+            fs.unlinkSync(videoPath);
+          }
+        }
+
+        // Delete thumbnail file
+        if (video.thumbnail_path) {
+          const thumbnailPath = path.join(__dirname, 'public', video.thumbnail_path);
+          if (fs.existsSync(thumbnailPath)) {
+            fs.unlinkSync(thumbnailPath);
+          }
+        }
+
+        // Delete from database
+        await Video.delete(video.id, userId);
+        deletedCount++;
+      } catch (err) {
+        console.error(`Error deleting video ${video.id}:`, err);
+        errors.push({ id: video.id, title: video.title, error: err.message });
+      }
+    }
+
+    console.log(`[Delete All] User ${userId} deleted ${deletedCount} videos`);
+
+    if (errors.length > 0) {
+      return res.json({
+        success: true,
+        message: `Deleted ${deletedCount} videos with ${errors.length} errors`,
+        deletedCount,
+        errors
+      });
+    }
+
+    res.json({ success: true, message: `Successfully deleted ${deletedCount} videos`, deletedCount });
+  } catch (error) {
+    console.error('Error deleting all videos:', error);
+    res.status(500).json({ success: false, error: 'Failed to delete all videos' });
+  }
+});
+
+// Delete single video
 app.delete('/api/videos/:id', isAuthenticated, async (req, res) => {
   try {
     const videoId = req.params.id;
@@ -1932,7 +1994,9 @@ app.delete('/api/videos/:id', isAuthenticated, async (req, res) => {
     res.status(500).json({ success: false, error: 'Failed to delete video' });
   }
 });
+
 app.post('/api/videos/:id/rename', isAuthenticated, [
+
   body('title').trim().isLength({ min: 1 }).withMessage('Title cannot be empty')
 ], async (req, res) => {
   try {
@@ -2051,9 +2115,9 @@ app.post('/api/settings/youtube-credentials', isAuthenticated, [
     }
 
     const { clientId, clientSecret } = req.body;
-    
+
     const encryptedSecret = encrypt(clientSecret);
-    
+
     await User.update(req.session.userId, {
       youtube_client_id: clientId,
       youtube_client_secret: encryptedSecret
@@ -2075,10 +2139,10 @@ app.post('/api/settings/youtube-credentials', isAuthenticated, [
 app.get('/api/settings/youtube-status', isAuthenticated, async (req, res) => {
   try {
     const user = await User.findById(req.session.userId);
-    
+
     const hasCredentials = !!(user.youtube_client_id && user.youtube_client_secret);
     const isConnected = !!(user.youtube_access_token && user.youtube_refresh_token);
-    
+
     res.json({
       success: true,
       hasCredentials,
@@ -2088,9 +2152,9 @@ app.get('/api/settings/youtube-status', isAuthenticated, async (req, res) => {
     });
   } catch (error) {
     console.error('Error checking YouTube status:', error);
-    res.status(500).json({ 
+    res.status(500).json({
       success: false,
-      error: 'Failed to check YouTube status' 
+      error: 'Failed to check YouTube status'
     });
   }
 });
@@ -2124,7 +2188,7 @@ app.post('/api/settings/recaptcha', isAuthenticated, async (req, res) => {
     }
 
     const { siteKey, secretKey, enabled } = req.body;
-    
+
     if (!siteKey) {
       return res.status(400).json({
         success: false,
@@ -2134,7 +2198,7 @@ app.post('/api/settings/recaptcha', isAuthenticated, async (req, res) => {
 
     const AppSettings = require('./models/AppSettings');
     const existingSettings = await AppSettings.getRecaptchaSettings();
-    
+
     if (secretKey) {
       const axios = require('axios');
       const verifyResponse = await axios.post(
@@ -2143,7 +2207,7 @@ app.post('/api/settings/recaptcha', isAuthenticated, async (req, res) => {
         { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
       );
       const verifyData = verifyResponse.data;
-      
+
       if (verifyData['error-codes'] && verifyData['error-codes'].includes('invalid-input-secret')) {
         return res.status(400).json({
           success: false,
@@ -2189,14 +2253,14 @@ app.post('/api/settings/recaptcha/toggle', isAuthenticated, async (req, res) => 
     const { enabled } = req.body;
     const AppSettings = require('./models/AppSettings');
     const recaptchaSettings = await AppSettings.getRecaptchaSettings();
-    
+
     if (!recaptchaSettings.hasKeys) {
       return res.status(400).json({
         success: false,
         error: 'Please save reCAPTCHA keys first before enabling'
       });
     }
-    
+
     await AppSettings.set('recaptcha_enabled', enabled ? '1' : '0');
 
     return res.json({
@@ -2264,20 +2328,20 @@ app.delete('/api/settings/youtube-channel/:id', isAuthenticated, async (req, res
   try {
     const YoutubeChannel = require('./models/YoutubeChannel');
     const channel = await YoutubeChannel.findById(req.params.id);
-    
+
     if (!channel || channel.user_id !== req.session.userId) {
       return res.status(404).json({ success: false, error: 'Channel not found' });
     }
-    
+
     await YoutubeChannel.delete(req.params.id, req.session.userId);
-    
+
     if (channel.is_default) {
       const channels = await YoutubeChannel.findAll(req.session.userId);
       if (channels.length > 0) {
         await YoutubeChannel.setDefault(req.session.userId, channels[0].id);
       }
     }
-    
+
     res.json({ success: true, message: 'Channel disconnected successfully' });
   } catch (error) {
     console.error('Error disconnecting channel:', error);
@@ -2294,35 +2358,35 @@ function getYouTubeOAuth2Client(clientId, clientSecret, redirectUri) {
 app.get('/auth/youtube', isAuthenticated, async (req, res) => {
   try {
     const user = await User.findById(req.session.userId);
-    
+
     if (!user.youtube_client_id || !user.youtube_client_secret) {
       return res.redirect('/settings?error=Please save your YouTube API credentials first&activeTab=integration');
     }
-    
+
     const clientSecret = decrypt(user.youtube_client_secret);
     if (!clientSecret) {
       return res.redirect('/settings?error=Failed to decrypt credentials&activeTab=integration');
     }
-    
+
     const protocol = req.headers['x-forwarded-proto'] || req.protocol;
     const host = req.headers['x-forwarded-host'] || req.get('host');
     const redirectUri = `${protocol}://${host}/auth/youtube/callback`;
-    
+
     const oauth2Client = getYouTubeOAuth2Client(user.youtube_client_id, clientSecret, redirectUri);
-    
+
     const scopes = [
       'https://www.googleapis.com/auth/youtube.readonly',
       'https://www.googleapis.com/auth/youtube.force-ssl',
       'https://www.googleapis.com/auth/youtube'
     ];
-    
+
     const authUrl = oauth2Client.generateAuthUrl({
       access_type: 'offline',
       scope: scopes,
       prompt: 'consent',
       state: req.session.userId
     });
-    
+
     res.redirect(authUrl);
   } catch (error) {
     console.error('YouTube OAuth error:', error);
@@ -2333,55 +2397,55 @@ app.get('/auth/youtube', isAuthenticated, async (req, res) => {
 app.get('/auth/youtube/callback', isAuthenticated, async (req, res) => {
   try {
     const { code, error, state } = req.query;
-    
+
     if (error) {
       console.error('YouTube OAuth error:', error);
       return res.redirect(`/settings?error=${encodeURIComponent(error)}&activeTab=integration`);
     }
-    
+
     if (!code) {
       return res.redirect('/settings?error=No authorization code received&activeTab=integration');
     }
-    
+
     const user = await User.findById(req.session.userId);
-    
+
     if (!user.youtube_client_id || !user.youtube_client_secret) {
       return res.redirect('/settings?error=YouTube credentials not found&activeTab=integration');
     }
-    
+
     const clientSecret = decrypt(user.youtube_client_secret);
     if (!clientSecret) {
       return res.redirect('/settings?error=Failed to decrypt credentials&activeTab=integration');
     }
-    
+
     const protocol = req.headers['x-forwarded-proto'] || req.protocol;
     const host = req.headers['x-forwarded-host'] || req.get('host');
     const redirectUri = `${protocol}://${host}/auth/youtube/callback`;
-    
+
     const oauth2Client = getYouTubeOAuth2Client(user.youtube_client_id, clientSecret, redirectUri);
-    
+
     const { tokens } = await oauth2Client.getToken(code);
     oauth2Client.setCredentials(tokens);
-    
+
     const youtube = google.youtube({ version: 'v3', auth: oauth2Client });
     const channelResponse = await youtube.channels.list({
       part: 'snippet,statistics',
       mine: true
     });
-    
+
     if (!channelResponse.data.items || channelResponse.data.items.length === 0) {
       return res.redirect('/settings?error=No YouTube channel found for this account&activeTab=integration');
     }
-    
+
     const channel = channelResponse.data.items[0];
     const channelId = channel.id;
     const channelName = channel.snippet.title;
     const channelThumbnail = channel.snippet.thumbnails?.default?.url || channel.snippet.thumbnails?.medium?.url || '';
     const subscriberCount = channel.statistics?.subscriberCount || '0';
-    
+
     const YoutubeChannel = require('./models/YoutubeChannel');
     const existingChannel = await YoutubeChannel.findByChannelId(req.session.userId, channelId);
-    
+
     if (existingChannel) {
       await YoutubeChannel.update(existingChannel.id, {
         access_token: encrypt(tokens.access_token),
@@ -2401,11 +2465,11 @@ app.get('/auth/youtube/callback', isAuthenticated, async (req, res) => {
         refresh_token: tokens.refresh_token ? encrypt(tokens.refresh_token) : null
       });
     }
-    
+
     await User.update(req.session.userId, {
       youtube_redirect_uri: redirectUri
     });
-    
+
     res.redirect('/settings?success=YouTube channel connected successfully&activeTab=integration');
   } catch (error) {
     console.error('YouTube OAuth callback error:', error);
@@ -2423,23 +2487,40 @@ app.post('/api/videos/import-drive', isAuthenticated, [
       return res.status(400).json({ success: false, error: errors.array()[0].msg });
     }
     const { driveUrl } = req.body;
-    const { extractFileId, downloadFile } = require('./utils/googleDriveService');
+    const { extractFileId, listFolderFiles } = require('./utils/googleDriveService');
     try {
-      const fileId = extractFileId(driveUrl);
+      const result = extractFileId(driveUrl);
+
+      // Folder URL: expand into multiple jobs
+      if (result && result.type === 'folder') {
+        const fileIds = await listFolderFiles(result.id);
+        if (!fileIds || fileIds.length === 0) {
+          return res.status(400).json({ success: false, error: 'No files found in the Google Drive folder or the folder is private.' });
+        }
+
+        const jobs = [];
+        for (let i = 0; i < fileIds.length; i++) {
+          const fid = fileIds[i];
+          const jobId = uuidv4();
+          setTimeout(() => {
+            processGoogleDriveImport(jobId, fid, req.session.userId)
+              .catch(err => console.error('Drive import failed:', err));
+          }, i * 300);
+          jobs.push({ jobId, url: driveUrl, fileId: fid, type: 'file' });
+        }
+
+        return res.json({ success: true, message: `Started importing ${jobs.length} file(s) from folder`, jobs });
+      }
+
+      // Single file URL
+      const fileId = result.id || result;
       const jobId = uuidv4();
       processGoogleDriveImport(jobId, fileId, req.session.userId)
         .catch(err => console.error('Drive import failed:', err));
-      return res.json({
-        success: true,
-        message: 'Video import started',
-        jobId: jobId
-      });
+      return res.json({ success: true, message: 'Video import started', jobId: jobId });
     } catch (error) {
       console.error('Google Drive URL parsing error:', error);
-      return res.status(400).json({
-        success: false,
-        error: 'Invalid Google Drive URL format'
-      });
+      return res.status(400).json({ success: false, error: 'Invalid Google Drive URL format' });
     }
   } catch (error) {
     console.error('Error importing from Google Drive:', error);
@@ -2461,13 +2542,13 @@ async function processGoogleDriveImport(jobId, fileId, userId) {
   const { downloadFile } = require('./utils/googleDriveService');
   const { getVideoInfo, generateThumbnail } = require('./utils/videoProcessor');
   const ffmpeg = require('fluent-ffmpeg');
-  
+
   importJobs[jobId] = {
     status: 'downloading',
     progress: 0,
     message: 'Starting download...'
   };
-  
+
   try {
     let result;
     try {
@@ -2487,7 +2568,7 @@ async function processGoogleDriveImport(jobId, fileId, userId) {
       setTimeout(() => { delete importJobs[jobId]; }, 5 * 60 * 1000);
       return;
     }
-    
+
     if (!result || !result.localFilePath) {
       importJobs[jobId] = {
         status: 'failed',
@@ -2497,23 +2578,23 @@ async function processGoogleDriveImport(jobId, fileId, userId) {
       setTimeout(() => { delete importJobs[jobId]; }, 5 * 60 * 1000);
       return;
     }
-    
+
     importJobs[jobId] = {
       status: 'processing',
       progress: 100,
       message: 'Processing video...'
     };
-    
+
     let videoInfo;
     try {
       videoInfo = await getVideoInfo(result.localFilePath);
     } catch (infoError) {
       videoInfo = { duration: 0 };
     }
-    
+
     let resolution = '';
     let bitrate = null;
-    
+
     try {
       const metadata = await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('ffprobe timeout')), 30000);
@@ -2523,33 +2604,33 @@ async function processGoogleDriveImport(jobId, fileId, userId) {
           resolve(metadata);
         });
       });
-      
+
       const videoStream = metadata.streams.find(stream => stream.codec_type === 'video');
       if (videoStream) {
         resolution = `${videoStream.width}x${videoStream.height}`;
       }
-      
+
       if (metadata.format && metadata.format.bit_rate) {
         bitrate = Math.round(parseInt(metadata.format.bit_rate) / 1000);
       }
     } catch (probeError) {
       console.log('ffprobe error (non-fatal):', probeError.message);
     }
-    
+
     const thumbnailBaseName = path.basename(result.filename, path.extname(result.filename));
     const thumbnailName = thumbnailBaseName + '.jpg';
     let thumbnailRelativePath = null;
-    
+
     try {
       await generateThumbnail(result.localFilePath, thumbnailName);
       thumbnailRelativePath = `/uploads/thumbnails/${thumbnailName}`;
     } catch (thumbError) {
       console.log('Thumbnail generation failed (non-fatal):', thumbError.message);
     }
-    
+
     let format = path.extname(result.filename).toLowerCase().replace('.', '');
     if (!format) format = 'mp4';
-    
+
     const videoData = {
       title: path.basename(result.filename, path.extname(result.filename)),
       filepath: `/uploads/videos/${result.filename}`,
@@ -2561,9 +2642,9 @@ async function processGoogleDriveImport(jobId, fileId, userId) {
       bitrate: bitrate,
       user_id: userId
     };
-    
+
     const video = await Video.create(videoData);
-    
+
     importJobs[jobId] = {
       status: 'complete',
       progress: 100,
@@ -2579,6 +2660,235 @@ async function processGoogleDriveImport(jobId, fileId, userId) {
       status: 'failed',
       progress: 0,
       message: error.message || 'Failed to import video'
+    };
+    setTimeout(() => {
+      delete importJobs[jobId];
+    }, 5 * 60 * 1000);
+  }
+}
+
+app.post('/api/videos/import-drive-batch', isAuthenticated, [
+  body('driveUrls').isArray({ min: 1 }).withMessage('At least one Google Drive URL is required')
+], async (req, res) => {
+  try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ success: false, error: errors.array()[0].msg });
+    }
+
+    const { driveUrls } = req.body;
+    const { extractFileId } = require('./utils/googleDriveService');
+
+    const batchId = uuidv4();
+    const jobs = [];
+
+    console.log(`[Batch Import] Starting batch import with ${driveUrls.length} URLs`);
+
+    for (let i = 0; i < driveUrls.length; i++) {
+      const driveUrl = driveUrls[i];
+      try {
+        const result = extractFileId(driveUrl);
+        const jobId = uuidv4();
+
+        console.log(`[Batch Import] Creating job ${jobId} (${i + 1}/${driveUrls.length}) for ${result.type}: ${driveUrl}`);
+
+        // Start import process (non-blocking) with small delay between jobs
+        setTimeout(() => {
+          if (result.type === 'folder') {
+            processGoogleDriveFolderImport(jobId, result.id, req.session.userId)
+              .catch(err => console.error(`[Batch Import] Folder import failed for job ${jobId}:`, err));
+          } else {
+            processGoogleDriveImport(jobId, result.id, req.session.userId)
+              .catch(err => console.error(`[Batch Import] File import failed for job ${jobId}:`, err));
+          }
+        }, i * 500); // 500ms delay between each job start
+
+        jobs.push({
+          jobId: jobId,
+          url: driveUrl,
+          type: result.type
+        });
+      } catch (error) {
+        console.error(`[Batch Import] Error parsing URL ${driveUrl}:`, error);
+        // Continue with other URLs even if one fails
+      }
+    }
+
+    if (jobs.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'No valid Google Drive URLs found'
+      });
+    }
+
+    console.log(`[Batch Import] Created ${jobs.length} jobs successfully`);
+
+    return res.json({
+      success: true,
+      message: `Started importing ${jobs.length} link(s)`,
+      batchId: batchId,
+      jobs: jobs
+    });
+  } catch (error) {
+    console.error('[Batch Import] Error in batch import:', error);
+    res.status(500).json({ success: false, error: 'Failed to start batch import' });
+  }
+});
+
+// Process Google Drive folder import (with API for listing files)
+async function processGoogleDriveFolderImport(jobId, folderId, userId) {
+  const { listFilesInFolder, downloadFile } = require('./utils/googleDriveService');
+  const { getVideoInfo, generateThumbnail } = require('./utils/videoProcessor');
+  const ffmpeg = require('fluent-ffmpeg');
+
+  importJobs[jobId] = {
+    status: 'listing',
+    progress: 0,
+    message: 'Listing folder contents...',
+    totalFiles: 0,
+    processedFiles: 0,
+    successFiles: 0,
+    failedFiles: 0
+  };
+
+  try {
+    console.log(`[Folder Import ${jobId}] Listing files in folder: ${folderId}`);
+    const files = await listFilesInFolder(folderId);
+
+    if (!files || files.length === 0) {
+      importJobs[jobId] = {
+        status: 'failed',
+        progress: 0,
+        message: 'No video files found in the folder. Make sure the folder contains video files and is shared with "Anyone with the link".'
+      };
+      setTimeout(() => {
+        delete importJobs[jobId];
+      }, 5 * 60 * 1000);
+      return;
+    }
+
+    console.log(`[Folder Import ${jobId}] Found ${files.length} video files`);
+
+    importJobs[jobId] = {
+      status: 'downloading',
+      progress: 0,
+      message: `Found ${files.length} video(s). Starting download...`,
+      totalFiles: files.length,
+      processedFiles: 0,
+      successFiles: 0,
+      failedFiles: 0
+    };
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+
+      try {
+        importJobs[jobId].message = `Downloading ${i + 1}/${files.length}: ${file.name}`;
+
+        const result = await downloadFile(file.id, (progress) => {
+          const overallProgress = Math.round(((i + (progress.progress / 100)) / files.length) * 100);
+          importJobs[jobId].progress = overallProgress;
+          importJobs[jobId].message = `Downloading ${i + 1}/${files.length}: ${file.name} (${progress.progress}%)`;
+        });
+
+        importJobs[jobId].message = `Processing ${i + 1}/${files.length}: ${file.name}`;
+
+        let videoInfo = { duration: 0 };
+        try {
+          videoInfo = await getVideoInfo(result.localFilePath);
+        } catch (e) {
+          console.log(`[Folder Import ${jobId}] Could not get video info for ${file.name}:`, e.message);
+        }
+
+        let resolution = '';
+        let bitrate = null;
+
+        try {
+          const metadata = await new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error('ffprobe timeout')), 30000);
+            ffmpeg.ffprobe(result.localFilePath, (err, metadata) => {
+              clearTimeout(timeout);
+              if (err) return reject(err);
+              resolve(metadata);
+            });
+          });
+
+          const videoStream = metadata.streams.find(stream => stream.codec_type === 'video');
+          if (videoStream) {
+            resolution = `${videoStream.width}x${videoStream.height}`;
+          }
+          if (metadata.format && metadata.format.bit_rate) {
+            bitrate = Math.round(parseInt(metadata.format.bit_rate) / 1000);
+          }
+        } catch (e) {
+          console.log(`[Folder Import ${jobId}] ffprobe error for ${file.name}:`, e.message);
+        }
+
+        const thumbnailName = path.basename(result.filename, path.extname(result.filename)) + '.jpg';
+        let thumbnailRelativePath = null;
+        try {
+          await generateThumbnail(result.localFilePath, thumbnailName);
+          thumbnailRelativePath = `/uploads/thumbnails/${thumbnailName}`;
+        } catch (e) {
+          console.log(`[Folder Import ${jobId}] Thumbnail generation failed for ${file.name}:`, e.message);
+        }
+
+        let format = path.extname(result.filename).toLowerCase().replace('.', '');
+        if (!format) format = 'mp4';
+
+        const videoData = {
+          title: file.name.replace(/\.[^/.]+$/, ''),
+          filepath: `/uploads/videos/${result.filename}`,
+          thumbnail_path: thumbnailRelativePath,
+          file_size: result.fileSize,
+          duration: videoInfo.duration || 0,
+          format: format,
+          resolution: resolution,
+          bitrate: bitrate,
+          user_id: userId
+        };
+
+        await Video.create(videoData);
+        importJobs[jobId].successFiles++;
+        importJobs[jobId].processedFiles++;
+
+        console.log(`[Folder Import ${jobId}] Successfully imported: ${file.name}`);
+
+      } catch (fileError) {
+        console.error(`[Folder Import ${jobId}] Error importing file ${file.name}:`, fileError.message);
+        importJobs[jobId].failedFiles++;
+        importJobs[jobId].processedFiles++;
+      }
+
+      const overallProgress = Math.round(((i + 1) / files.length) * 100);
+      importJobs[jobId].progress = overallProgress;
+    }
+
+    const successCount = importJobs[jobId].successFiles;
+    const failedCount = importJobs[jobId].failedFiles;
+
+    importJobs[jobId] = {
+      status: 'complete',
+      progress: 100,
+      message: `Import complete: ${successCount} successful, ${failedCount} failed`,
+      totalFiles: files.length,
+      processedFiles: files.length,
+      successFiles: successCount,
+      failedFiles: failedCount
+    };
+
+    console.log(`[Folder Import ${jobId}] Completed: ${successCount} successful, ${failedCount} failed`);
+
+    setTimeout(() => {
+      delete importJobs[jobId];
+    }, 5 * 60 * 1000);
+
+  } catch (error) {
+    console.error(`[Folder Import ${jobId}] Error:`, error.message);
+    importJobs[jobId] = {
+      status: 'failed',
+      progress: 0,
+      message: error.message || 'Failed to import folder'
     };
     setTimeout(() => {
       delete importJobs[jobId];
@@ -2623,13 +2933,13 @@ async function processMediafireImport(jobId, fileKey, userId) {
   const { downloadFile } = require('./utils/mediafireService');
   const { getVideoInfo, generateThumbnail } = require('./utils/videoProcessor');
   const ffmpeg = require('fluent-ffmpeg');
-  
+
   importJobs[jobId] = {
     status: 'downloading',
     progress: 0,
     message: 'Starting download...'
   };
-  
+
   try {
     const result = await downloadFile(fileKey, (progress) => {
       importJobs[jobId] = {
@@ -2638,43 +2948,43 @@ async function processMediafireImport(jobId, fileKey, userId) {
         message: `Downloading ${progress.filename}: ${progress.progress}%`
       };
     });
-    
+
     importJobs[jobId] = {
       status: 'processing',
       progress: 100,
       message: 'Processing video...'
     };
-    
+
     const videoInfo = await getVideoInfo(result.localFilePath);
-    
+
     const metadata = await new Promise((resolve, reject) => {
       ffmpeg.ffprobe(result.localFilePath, (err, metadata) => {
         if (err) return reject(err);
         resolve(metadata);
       });
     });
-    
+
     let resolution = '';
     let bitrate = null;
-    
+
     const videoStream = metadata.streams.find(stream => stream.codec_type === 'video');
     if (videoStream) {
       resolution = `${videoStream.width}x${videoStream.height}`;
     }
-    
+
     if (metadata.format && metadata.format.bit_rate) {
       bitrate = Math.round(parseInt(metadata.format.bit_rate) / 1000);
     }
-    
+
     const thumbnailBaseName = path.basename(result.filename, path.extname(result.filename));
     const thumbnailName = thumbnailBaseName + '.jpg';
     const thumbnailRelativePath = await generateThumbnail(result.localFilePath, thumbnailName)
       .then(() => `/uploads/thumbnails/${thumbnailName}`)
       .catch(() => null);
-    
+
     let format = path.extname(result.filename).toLowerCase().replace('.', '');
     if (!format) format = 'mp4';
-    
+
     const videoData = {
       title: path.basename(result.filename, path.extname(result.filename)),
       filepath: `/uploads/videos/${result.filename}`,
@@ -2686,9 +2996,9 @@ async function processMediafireImport(jobId, fileKey, userId) {
       bitrate: bitrate,
       user_id: userId
     };
-    
+
     const video = await Video.create(videoData);
-    
+
     importJobs[jobId] = {
       status: 'complete',
       progress: 100,
@@ -2744,13 +3054,13 @@ async function processDropboxImport(jobId, dropboxUrl, userId) {
   const { downloadFile } = require('./utils/dropboxService');
   const { getVideoInfo, generateThumbnail } = require('./utils/videoProcessor');
   const ffmpeg = require('fluent-ffmpeg');
-  
+
   importJobs[jobId] = {
     status: 'downloading',
     progress: 0,
     message: 'Starting download...'
   };
-  
+
   try {
     const result = await downloadFile(dropboxUrl, (progress) => {
       importJobs[jobId] = {
@@ -2759,43 +3069,43 @@ async function processDropboxImport(jobId, dropboxUrl, userId) {
         message: `Downloading ${progress.filename}: ${progress.progress}%`
       };
     });
-    
+
     importJobs[jobId] = {
       status: 'processing',
       progress: 100,
       message: 'Processing video...'
     };
-    
+
     const videoInfo = await getVideoInfo(result.localFilePath);
-    
+
     const metadata = await new Promise((resolve, reject) => {
       ffmpeg.ffprobe(result.localFilePath, (err, metadata) => {
         if (err) return reject(err);
         resolve(metadata);
       });
     });
-    
+
     let resolution = '';
     let bitrate = null;
-    
+
     const videoStream = metadata.streams.find(stream => stream.codec_type === 'video');
     if (videoStream) {
       resolution = `${videoStream.width}x${videoStream.height}`;
     }
-    
+
     if (metadata.format && metadata.format.bit_rate) {
       bitrate = Math.round(parseInt(metadata.format.bit_rate) / 1000);
     }
-    
+
     const thumbnailBaseName = path.basename(result.filename, path.extname(result.filename));
     const thumbnailName = thumbnailBaseName + '.jpg';
     const thumbnailRelativePath = await generateThumbnail(result.localFilePath, thumbnailName)
       .then(() => `/uploads/thumbnails/${thumbnailName}`)
       .catch(() => null);
-    
+
     let format = path.extname(result.filename).toLowerCase().replace('.', '');
     if (!format) format = 'mp4';
-    
+
     const videoData = {
       title: path.basename(result.filename, path.extname(result.filename)),
       filepath: `/uploads/videos/${result.filename}`,
@@ -2807,9 +3117,9 @@ async function processDropboxImport(jobId, dropboxUrl, userId) {
       bitrate: bitrate,
       user_id: userId
     };
-    
+
     const video = await Video.create(videoData);
-    
+
     importJobs[jobId] = {
       status: 'complete',
       progress: 100,
@@ -2865,13 +3175,13 @@ async function processMegaImport(jobId, megaUrl, userId) {
   const { downloadFile } = require('./utils/megaService');
   const { getVideoInfo, generateThumbnail } = require('./utils/videoProcessor');
   const ffmpeg = require('fluent-ffmpeg');
-  
+
   importJobs[jobId] = {
     status: 'downloading',
     progress: 0,
     message: 'Starting download...'
   };
-  
+
   try {
     const result = await downloadFile(megaUrl, (progress) => {
       importJobs[jobId] = {
@@ -2880,43 +3190,43 @@ async function processMegaImport(jobId, megaUrl, userId) {
         message: `Downloading ${progress.filename}: ${progress.progress}%`
       };
     });
-    
+
     importJobs[jobId] = {
       status: 'processing',
       progress: 100,
       message: 'Processing video...'
     };
-    
+
     const videoInfo = await getVideoInfo(result.localFilePath);
-    
+
     const metadata = await new Promise((resolve, reject) => {
       ffmpeg.ffprobe(result.localFilePath, (err, metadata) => {
         if (err) return reject(err);
         resolve(metadata);
       });
     });
-    
+
     let resolution = '';
     let bitrate = null;
-    
+
     const videoStream = metadata.streams.find(stream => stream.codec_type === 'video');
     if (videoStream) {
       resolution = `${videoStream.width}x${videoStream.height}`;
     }
-    
+
     if (metadata.format && metadata.format.bit_rate) {
       bitrate = Math.round(parseInt(metadata.format.bit_rate) / 1000);
     }
-    
+
     const thumbnailBaseName = path.basename(result.filename, path.extname(result.filename));
     const thumbnailName = thumbnailBaseName + '.jpg';
     const thumbnailRelativePath = await generateThumbnail(result.localFilePath, thumbnailName)
       .then(() => `/uploads/thumbnails/${thumbnailName}`)
       .catch(() => null);
-    
+
     let format = path.extname(result.filename).toLowerCase().replace('.', '');
     if (!format) format = 'mp4';
-    
+
     const videoData = {
       title: path.basename(result.filename, path.extname(result.filename)),
       filepath: `/uploads/videos/${result.filename}`,
@@ -2928,9 +3238,9 @@ async function processMegaImport(jobId, megaUrl, userId) {
       bitrate: bitrate,
       user_id: userId
     };
-    
+
     const video = await Video.create(videoData);
-    
+
     importJobs[jobId] = {
       status: 'complete',
       progress: 100,
@@ -3027,7 +3337,7 @@ app.get('/api/stream/content', isAuthenticated, async (req, res) => {
     });
 
     const allContent = [...formattedPlaylists, ...formattedVideos];
-    
+
     res.json(allContent);
   } catch (error) {
     console.error('Error fetching content for stream:', error);
@@ -3109,30 +3419,30 @@ app.post('/api/streams', isAuthenticated, [
       user_id: req.session.userId
     };
     const serverTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    
+
     function parseLocalDateTime(dateTimeString) {
       const [datePart, timePart] = dateTimeString.split('T');
       const [year, month, day] = datePart.split('-').map(Number);
       const [hours, minutes] = timePart.split(':').map(Number);
-      
+
       return new Date(year, month - 1, day, hours, minutes);
     }
-    
+
     if (req.body.scheduleStartTime) {
       const scheduleStartDate = parseLocalDateTime(req.body.scheduleStartTime);
       streamData.schedule_time = scheduleStartDate.toISOString();
       streamData.status = 'scheduled';
-      
+
       if (req.body.scheduleEndTime) {
         const scheduleEndDate = parseLocalDateTime(req.body.scheduleEndTime);
-        
+
         if (scheduleEndDate <= scheduleStartDate) {
-          return res.status(400).json({ 
-            success: false, 
-            error: 'End time must be after start time' 
+          return res.status(400).json({
+            success: false,
+            error: 'End time must be after start time'
           });
         }
-        
+
         streamData.end_time = scheduleEndDate.toISOString();
         const durationMs = scheduleEndDate - scheduleStartDate;
         const durationMinutes = Math.round(durationMs / (1000 * 60));
@@ -3142,7 +3452,7 @@ app.post('/api/streams', isAuthenticated, [
       const scheduleEndDate = parseLocalDateTime(req.body.scheduleEndTime);
       streamData.end_time = scheduleEndDate.toISOString();
     }
-    
+
     if (!streamData.status) {
       streamData.status = 'offline';
     }
@@ -3158,16 +3468,16 @@ app.post('/api/streams/youtube', isAuthenticated, uploadThumbnail.single('thumbn
   try {
     const user = await User.findById(req.session.userId);
     const YoutubeChannel = require('./models/YoutubeChannel');
-    
+
     if (!user.youtube_client_id || !user.youtube_client_secret) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'YouTube API credentials not configured.' 
+      return res.status(400).json({
+        success: false,
+        error: 'YouTube API credentials not configured.'
       });
     }
-    
+
     const { videoId, title, description, privacy, category, tags, loopVideo, scheduleStartTime, scheduleEndTime, repeat, ytChannelId } = req.body;
-    
+
     let selectedChannel;
     if (ytChannelId) {
       selectedChannel = await YoutubeChannel.findById(ytChannelId);
@@ -3181,22 +3491,22 @@ app.post('/api/streams/youtube', isAuthenticated, uploadThumbnail.single('thumbn
         selectedChannel = channels[0];
       }
     }
-    
+
     if (!selectedChannel || !selectedChannel.access_token || !selectedChannel.refresh_token) {
-      return res.status(400).json({ 
-        success: false, 
-        error: 'YouTube account not connected. Please connect your YouTube account in Settings.' 
+      return res.status(400).json({
+        success: false,
+        error: 'YouTube account not connected. Please connect your YouTube account in Settings.'
       });
     }
-    
+
     if (!videoId) {
       return res.status(400).json({ success: false, error: 'Video is required' });
     }
-    
+
     if (!title) {
       return res.status(400).json({ success: false, error: 'Stream title is required' });
     }
-    
+
     let localThumbnailPath = null;
     if (req.file) {
       try {
@@ -3208,7 +3518,7 @@ app.post('/api/streams/youtube', isAuthenticated, uploadThumbnail.single('thumbn
         console.log('Note: Could not process thumbnail:', thumbError.message);
       }
     }
-    
+
     const streamData = {
       title: title,
       video_id: videoId,
@@ -3233,7 +3543,7 @@ app.post('/api/streams/youtube', isAuthenticated, uploadThumbnail.single('thumbn
       youtube_channel_id: selectedChannel.id,
       is_youtube_api: true
     };
-    
+
     if (scheduleStartTime) {
       const [datePart, timePart] = scheduleStartTime.split('T');
       const [year, month, day] = datePart.split('-').map(Number);
@@ -3244,7 +3554,7 @@ app.post('/api/streams/youtube', isAuthenticated, uploadThumbnail.single('thumbn
     } else {
       streamData.status = 'offline';
     }
-    
+
     if (scheduleEndTime) {
       const [datePart, timePart] = scheduleEndTime.split('T');
       const [year, month, day] = datePart.split('-').map(Number);
@@ -3252,19 +3562,19 @@ app.post('/api/streams/youtube', isAuthenticated, uploadThumbnail.single('thumbn
       const endDate = new Date(year, month - 1, day, hours, minutes);
       streamData.end_time = endDate.toISOString();
     }
-    
+
     const stream = await Stream.create(streamData);
-    
-    res.json({ 
-      success: true, 
+
+    res.json({
+      success: true,
       stream,
       message: 'Stream created. YouTube broadcast will be created when stream starts.'
     });
   } catch (error) {
     console.error('Error creating YouTube stream:', error);
-    res.status(500).json({ 
-      success: false, 
-      error: error.message || 'Failed to create YouTube stream' 
+    res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to create YouTube stream'
     });
   }
 });
@@ -3278,7 +3588,7 @@ app.get('/api/streams/:id', isAuthenticated, async (req, res) => {
     if (stream.user_id !== req.session.userId) {
       return res.status(403).json({ success: false, error: 'Not authorized to access this stream' });
     }
-    
+
     if (stream.youtube_broadcast_id) {
       try {
         const user = await User.findById(req.session.userId);
@@ -3286,24 +3596,24 @@ app.get('/api/streams/:id', isAuthenticated, async (req, res) => {
           const clientSecret = decrypt(user.youtube_client_secret);
           const accessToken = decrypt(user.youtube_access_token);
           const refreshToken = decrypt(user.youtube_refresh_token);
-          
+
           const protocol = req.headers['x-forwarded-proto'] || req.protocol;
           const host = req.headers['x-forwarded-host'] || req.get('host');
           const redirectUri = `${protocol}://${host}/auth/youtube/callback`;
-          
+
           const oauth2Client = getYouTubeOAuth2Client(user.youtube_client_id, clientSecret, redirectUri);
           oauth2Client.setCredentials({
             access_token: accessToken,
             refresh_token: refreshToken
           });
-          
+
           const youtube = google.youtube({ version: 'v3', auth: oauth2Client });
-          
+
           const videoResponse = await youtube.videos.list({
             part: 'snippet',
             id: stream.youtube_broadcast_id
           });
-          
+
           if (videoResponse.data.items && videoResponse.data.items.length > 0) {
             const thumbnails = videoResponse.data.items[0].snippet.thumbnails;
             stream.youtube_thumbnail = thumbnails.maxres?.url || thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url;
@@ -3313,7 +3623,7 @@ app.get('/api/streams/:id', isAuthenticated, async (req, res) => {
         console.log('Note: Could not fetch YouTube thumbnail:', ytError.message);
       }
     }
-    
+
     res.json({ success: true, stream });
   } catch (error) {
     console.error('Error fetching stream:', error);
@@ -3330,14 +3640,14 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
       return res.status(403).json({ success: false, error: 'Not authorized to update this stream' });
     }
     const updateData = {};
-    
+
     function parseScheduleDateTime(dateTimeString) {
       const [datePart, timePart] = dateTimeString.split('T');
       const [year, month, day] = datePart.split('-').map(Number);
       const [hours, minutes] = timePart.split(':').map(Number);
       return new Date(year, month - 1, day, hours, minutes);
     }
-    
+
     if (req.body.streamMode === 'youtube') {
       if (req.body.title) updateData.title = req.body.title;
       if (req.body.videoId) updateData.video_id = req.body.videoId;
@@ -3348,12 +3658,12 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
       if (req.body.loopVideo !== undefined) {
         updateData.loop_video = req.body.loopVideo === 'true' || req.body.loopVideo === true;
       }
-      
+
       if (req.body.scheduleStartTime) {
         const scheduleStartDate = parseScheduleDateTime(req.body.scheduleStartTime);
         updateData.schedule_time = scheduleStartDate.toISOString();
         updateData.status = 'scheduled';
-        
+
         if (req.body.scheduleEndTime) {
           const scheduleEndDate = parseScheduleDateTime(req.body.scheduleEndTime);
           updateData.end_time = scheduleEndDate.toISOString();
@@ -3369,7 +3679,7 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
           updateData.end_time = scheduleEndDate.toISOString();
         }
       }
-      
+
       if (req.file) {
         try {
           const originalFilename = req.file.filename;
@@ -3380,7 +3690,7 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
           console.log('Note: Could not process thumbnail:', thumbError.message);
         }
       }
-      
+
       if (stream.youtube_broadcast_id) {
         try {
           const user = await User.findById(req.session.userId);
@@ -3390,42 +3700,42 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
             if (!selectedChannel) {
               selectedChannel = await YoutubeChannel.findDefault(req.session.userId);
             }
-            
+
             if (selectedChannel && selectedChannel.access_token) {
               const clientSecret = decrypt(user.youtube_client_secret);
               const accessToken = decrypt(selectedChannel.access_token);
               const refreshToken = decrypt(selectedChannel.refresh_token);
-              
+
               const protocol = req.headers['x-forwarded-proto'] || req.protocol;
               const host = req.headers['x-forwarded-host'] || req.get('host');
               const redirectUri = `${protocol}://${host}/auth/youtube/callback`;
-              
+
               const oauth2Client = getYouTubeOAuth2Client(user.youtube_client_id, clientSecret, redirectUri);
               oauth2Client.setCredentials({
                 access_token: accessToken,
                 refresh_token: refreshToken
               });
-              
+
               const youtube = google.youtube({ version: 'v3', auth: oauth2Client });
-              
+
               const broadcastUpdateData = {
                 id: stream.youtube_broadcast_id,
                 snippet: {
                   title: req.body.title || stream.title,
                   description: req.body.description !== undefined ? req.body.description : (stream.youtube_description || ''),
-                  scheduledStartTime: req.body.scheduleStartTime 
-                    ? new Date(req.body.scheduleStartTime).toISOString() 
+                  scheduledStartTime: req.body.scheduleStartTime
+                    ? new Date(req.body.scheduleStartTime).toISOString()
                     : (stream.schedule_time || new Date().toISOString())
                 }
               };
-              
+
               const privacyUpdateData = {
                 id: stream.youtube_broadcast_id,
                 status: {
                   privacyStatus: req.body.privacy || stream.youtube_privacy || 'unlisted'
                 }
               };
-              
+
               try {
                 await youtube.liveBroadcasts.update({
                   part: 'snippet',
@@ -3434,7 +3744,7 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
               } catch (snippetError) {
                 console.log('Note: Could not update broadcast snippet:', snippetError.message);
               }
-              
+
               try {
                 await youtube.liveBroadcasts.update({
                   part: 'status',
@@ -3443,7 +3753,7 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
               } catch (statusError) {
                 console.log('Note: Could not update broadcast status:', statusError.message);
               }
-              
+
               const tagsArray = req.body.tags ? req.body.tags.split(',').map(t => t.trim()).filter(t => t) : [];
               if (tagsArray.length > 0 || req.body.category) {
                 try {
@@ -3463,7 +3773,7 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
                   console.log('Note: Could not update video metadata:', videoUpdateError.message);
                 }
               }
-              
+
               if (req.file && updateData.youtube_thumbnail) {
                 try {
                   const thumbnailPath = path.join(__dirname, 'public', updateData.youtube_thumbnail);
@@ -3487,17 +3797,17 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
           console.log('Note: Could not update YouTube metadata:', youtubeError.message);
         }
       }
-      
+
       await Stream.update(req.params.id, updateData);
       return res.json({ success: true, message: 'Stream updated successfully' });
     }
-    
+
     if (req.body.streamTitle) updateData.title = req.body.streamTitle;
     if (req.body.videoId) updateData.video_id = req.body.videoId;
-    
+
     if (req.body.rtmpUrl) {
       updateData.rtmp_url = req.body.rtmpUrl;
-      
+
       let platform = 'Custom';
       let platform_icon = 'ti-broadcast';
       if (req.body.rtmpUrl.includes('youtube.com')) {
@@ -3525,7 +3835,7 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
       updateData.platform = platform;
       updateData.platform_icon = platform_icon;
     }
-    
+
     if (req.body.streamKey) updateData.stream_key = req.body.streamKey;
     if (req.body.bitrate) updateData.bitrate = parseInt(req.body.bitrate);
     if (req.body.resolution) updateData.resolution = req.body.resolution;
@@ -3538,30 +3848,30 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
       updateData.use_advanced_settings = req.body.useAdvancedSettings === 'true' || req.body.useAdvancedSettings === true;
     }
     const serverTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    
+
     function parseLocalDateTime(dateTimeString) {
       const [datePart, timePart] = dateTimeString.split('T');
       const [year, month, day] = datePart.split('-').map(Number);
       const [hours, minutes] = timePart.split(':').map(Number);
-      
+
       return new Date(year, month - 1, day, hours, minutes);
     }
-    
+
     if (req.body.scheduleStartTime) {
       const scheduleStartDate = parseLocalDateTime(req.body.scheduleStartTime);
       updateData.schedule_time = scheduleStartDate.toISOString();
       updateData.status = 'scheduled';
-      
+
       if (req.body.scheduleEndTime) {
         const scheduleEndDate = parseLocalDateTime(req.body.scheduleEndTime);
-        
+
         if (scheduleEndDate <= scheduleStartDate) {
-          return res.status(400).json({ 
-            success: false, 
-            error: 'End time must be after start time' 
+          return res.status(400).json({
+            success: false,
+            error: 'End time must be after start time'
           });
         }
-        
+
         updateData.end_time = scheduleEndDate.toISOString();
         const durationMs = scheduleEndDate - scheduleStartDate;
         const durationMinutes = Math.round(durationMs / (1000 * 60));
@@ -3573,7 +3883,7 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
     } else if ('scheduleStartTime' in req.body && !req.body.scheduleStartTime) {
       updateData.schedule_time = null;
       updateData.status = 'offline';
-      
+
       if (req.body.scheduleEndTime) {
         const scheduleEndDate = parseLocalDateTime(req.body.scheduleEndTime);
         updateData.end_time = scheduleEndDate.toISOString();
@@ -3588,7 +3898,7 @@ app.put('/api/streams/:id', isAuthenticated, uploadThumbnail.single('thumbnail')
       updateData.end_time = null;
       updateData.duration = null;
     }
-    
+
     const updatedStream = await Stream.update(req.params.id, updateData);
     res.json({ success: true, stream: updatedStream });
   } catch (error) {
@@ -3697,6 +4007,305 @@ app.post('/api/streams/:id/status', isAuthenticated, [
     res.status(500).json({ success: false, error: 'Failed to update stream status' });
   }
 });
+app.post('/api/streams/start-all', isAuthenticated, async (req, res) => {
+  try {
+    const result = await streamingService.startAllStreams(req.session.userId);
+
+    if (result.success) {
+      const successCount = result.results.success.length;
+      const failedCount = result.results.failed.length;
+      const totalCount = result.results.total;
+
+      let message = `Started ${successCount} of ${totalCount} streams`;
+      if (failedCount > 0) {
+        message += ` (${failedCount} failed)`;
+      }
+
+      return res.json({
+        success: true,
+        message,
+        results: result.results,
+        hasFailed: failedCount > 0
+      });
+    } else {
+      return res.status(500).json({
+        success: false,
+        error: result.error || 'Failed to start streams'
+      });
+    }
+  } catch (error) {
+    console.error('Error starting all streams:', error);
+    res.status(500).json({ success: false, error: 'Failed to start all streams' });
+  }
+});
+
+app.post('/api/streams/stop-all', isAuthenticated, async (req, res) => {
+  try {
+    const result = await streamingService.stopAllStreams(req.session.userId);
+
+    if (result.success) {
+      const successCount = result.results.success.length;
+      const failedCount = result.results.failed.length;
+      const totalCount = result.results.total;
+
+      let message = `Stopped ${successCount} of ${totalCount} streams`;
+      if (failedCount > 0) {
+        message += ` (${failedCount} failed)`;
+      }
+
+      return res.json({
+        success: true,
+        message,
+        results: result.results,
+        hasFailed: failedCount > 0
+      });
+    } else {
+      return res.status(500).json({
+        success: false,
+        error: result.error || 'Failed to stop streams'
+      });
+    }
+  } catch (error) {
+    console.error('Error stopping all streams:', error);
+    res.status(500).json({ success: false, error: 'Failed to stop all streams' });
+  }
+});
+
+// Export streams configuration
+app.get('/api/streams/export', isAuthenticated, async (req, res) => {
+  try {
+    const streams = await Stream.findAll(req.session.userId);
+    const playlists = await Playlist.findAll(req.session.userId);
+
+    // Get detailed playlist data with video titles
+    const playlistsWithVideos = await Promise.all(
+      playlists.map(async (playlist) => {
+        const playlistWithVideos = await Playlist.findByIdWithVideos(playlist.id);
+        return {
+          name: playlist.name,
+          description: playlist.description,
+          is_shuffle: playlist.is_shuffle,
+          videos: playlistWithVideos.videos ? playlistWithVideos.videos.map(v => ({
+            title: v.title,
+            position: v.position
+          })) : []
+        };
+      })
+    );
+
+    // Prepare export data
+    const exportData = {
+      version: '1.1',
+      exported_at: new Date().toISOString(),
+      streams: streams.map(stream => ({
+        title: stream.title,
+        video_id: stream.video_id,
+        video_title: stream.video_title || null,
+        video_type: stream.video_type || null,
+        rtmp_url: stream.rtmp_url,
+        stream_key: stream.stream_key,
+        platform: stream.platform,
+        platform_icon: stream.platform_icon,
+        bitrate: stream.bitrate,
+        resolution: stream.resolution,
+        fps: stream.fps,
+        orientation: stream.orientation,
+        loop_video: stream.loop_video,
+        duration: stream.duration,
+        use_advanced_settings: stream.use_advanced_settings,
+        auto_daily_live: stream.auto_daily_live,
+        daily_start_time: stream.daily_start_time,
+        playlist_name: stream.playlist_name || null
+      })),
+      playlists: playlistsWithVideos
+    };
+
+    const filename = `streams-backup-${new Date().toISOString().split('T')[0]}.json`;
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(JSON.stringify(exportData, null, 2));
+
+    console.log(`[Export] User ${req.session.userId} exported ${streams.length} streams and ${playlists.length} playlists`);
+  } catch (error) {
+    console.error('Error exporting streams:', error);
+    res.status(500).json({ success: false, error: 'Failed to export streams' });
+  }
+});
+
+// Import streams configuration
+app.post('/api/streams/import', isAuthenticated, uploadBackup.single('backup'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, error: 'No backup file uploaded' });
+    }
+
+    // Read and parse the uploaded JSON file
+    const fileContent = fs.readFileSync(req.file.path, 'utf8');
+    let backupData;
+
+    try {
+      backupData = JSON.parse(fileContent);
+    } catch (parseError) {
+      // Clean up uploaded file
+      fs.unlinkSync(req.file.path);
+      return res.status(400).json({ success: false, error: 'Invalid JSON file' });
+    }
+
+    // Validate backup structure
+    if (!backupData.streams || !Array.isArray(backupData.streams)) {
+      fs.unlinkSync(req.file.path);
+      return res.status(400).json({ success: false, error: 'Invalid backup file structure' });
+    }
+
+    let imported = 0;
+    let skipped = 0;
+    const errors = [];
+
+    // Get existing streams to check for duplicates
+    const existingStreams = await Stream.findAll(req.session.userId);
+    const existingTitles = new Set(existingStreams.map(s => s.title.toLowerCase()));
+
+    for (const streamData of backupData.streams) {
+      try {
+        // Skip if stream with same title exists
+        if (existingTitles.has(streamData.title.toLowerCase())) {
+          skipped++;
+          continue;
+        }
+
+        // Try to find matching video or playlist based on video_type
+        let videoId = null;
+
+        // Check video_type first to determine what to look for
+        if (streamData.video_type === 'playlist' && streamData.playlist_name) {
+          // Stream uses a playlist, search for matching playlist by name
+          const playlists = await Playlist.findAll(req.session.userId);
+          const matchingPlaylist = playlists.find(p => p.name.toLowerCase() === streamData.playlist_name.toLowerCase());
+          if (matchingPlaylist) {
+            videoId = matchingPlaylist.id;
+          }
+        } else if (streamData.video_type === 'video' && streamData.video_title) {
+          // Stream uses a video, search for matching video by title
+          const videos = await Video.findAll(req.session.userId);
+          const matchingVideo = videos.find(v => v.title.toLowerCase() === streamData.video_title.toLowerCase());
+          if (matchingVideo) {
+            videoId = matchingVideo.id;
+          }
+        } else {
+          // Fallback: try to find by video_title first, then playlist_name (for backward compatibility)
+          if (streamData.video_title) {
+            const videos = await Video.findAll(req.session.userId);
+            const matchingVideo = videos.find(v => v.title.toLowerCase() === streamData.video_title.toLowerCase());
+            if (matchingVideo) {
+              videoId = matchingVideo.id;
+            }
+          }
+
+          if (!videoId && streamData.playlist_name) {
+            const playlists = await Playlist.findAll(req.session.userId);
+            const matchingPlaylist = playlists.find(p => p.name.toLowerCase() === streamData.playlist_name.toLowerCase());
+            if (matchingPlaylist) {
+              videoId = matchingPlaylist.id;
+            }
+          }
+        }
+
+        // Create new stream with video_id if found
+        const newStreamData = {
+          title: streamData.title,
+          video_id: videoId,
+          rtmp_url: streamData.rtmp_url,
+          stream_key: streamData.stream_key,
+          platform: streamData.platform || 'Custom',
+          platform_icon: streamData.platform_icon || 'ti-broadcast',
+          bitrate: streamData.bitrate || 2500,
+          resolution: streamData.resolution || '1280x720',
+          fps: streamData.fps || 30,
+          orientation: streamData.orientation || 'horizontal',
+          loop_video: streamData.loop_video !== false,
+          duration: streamData.duration || null,
+          use_advanced_settings: streamData.use_advanced_settings || false,
+          auto_daily_live: streamData.auto_daily_live || false,
+          daily_start_time: streamData.daily_start_time || null,
+          user_id: req.session.userId
+        };
+
+        await Stream.create(newStreamData);
+        imported++;
+        existingTitles.add(streamData.title.toLowerCase());
+
+      } catch (streamError) {
+        errors.push(`Failed to import "${streamData.title}": ${streamError.message}`);
+      }
+    }
+
+    // Import playlists if present
+    let playlistsImported = 0;
+    let playlistsSkipped = 0;
+
+    if (backupData.playlists && Array.isArray(backupData.playlists)) {
+      const existingPlaylists = await Playlist.findAll(req.session.userId);
+      const existingPlaylistNames = new Set(existingPlaylists.map(p => p.name.toLowerCase()));
+      const videos = await Video.findAll(req.session.userId);
+
+      for (const playlistData of backupData.playlists) {
+        try {
+          // Skip if playlist with same name exists
+          if (existingPlaylistNames.has(playlistData.name.toLowerCase())) {
+            playlistsSkipped++;
+            continue;
+          }
+
+          // Create playlist
+          const newPlaylist = await Playlist.create({
+            name: playlistData.name,
+            description: playlistData.description || null,
+            is_shuffle: playlistData.is_shuffle || false,
+            user_id: req.session.userId
+          });
+
+          // Add videos to playlist if they exist
+          if (playlistData.videos && Array.isArray(playlistData.videos)) {
+            for (const videoRef of playlistData.videos) {
+              const matchingVideo = videos.find(v => v.title.toLowerCase() === videoRef.title.toLowerCase());
+              if (matchingVideo) {
+                await Playlist.addVideo(newPlaylist.id, matchingVideo.id, videoRef.position);
+              }
+            }
+          }
+
+          playlistsImported++;
+          existingPlaylistNames.add(playlistData.name.toLowerCase());
+
+        } catch (playlistError) {
+          errors.push(`Failed to import playlist "${playlistData.name}": ${playlistError.message}`);
+        }
+      }
+    }
+
+    // Clean up uploaded file
+    fs.unlinkSync(req.file.path);
+
+    console.log(`[Import] User ${req.session.userId} imported ${imported} streams (${skipped} skipped), ${playlistsImported} playlists (${playlistsSkipped} skipped)`);
+
+    res.json({
+      success: true,
+      streams: { imported, skipped },
+      playlists: { imported: playlistsImported, skipped: playlistsSkipped },
+      errors: errors.length > 0 ? errors : undefined
+    });
+
+  } catch (error) {
+    console.error('Error importing streams:', error);
+    // Clean up uploaded file if exists
+    if (req.file && fs.existsSync(req.file.path)) {
+      fs.unlinkSync(req.file.path);
+    }
+    res.status(500).json({ success: false, error: 'Failed to import streams' });
+  }
+});
+
 app.get('/api/streams/check-key', isAuthenticated, async (req, res) => {
   try {
     const streamKey = req.query.key;
@@ -3775,11 +4384,11 @@ app.get('/playlist', isAuthenticated, async (req, res) => {
 app.get('/api/playlists', isAuthenticated, async (req, res) => {
   try {
     const playlists = await Playlist.findAll(req.session.userId);
-    
+
     playlists.forEach(playlist => {
       playlist.shuffle = playlist.is_shuffle;
     });
-    
+
     res.json({ success: true, playlists });
   } catch (error) {
     console.error('Error fetching playlists:', error);
@@ -3804,7 +4413,7 @@ app.post('/api/playlists', isAuthenticated, [
     };
 
     const playlist = await Playlist.create(playlistData);
-    
+
     if (req.body.videos && Array.isArray(req.body.videos) && req.body.videos.length > 0) {
       for (let i = 0; i < req.body.videos.length; i++) {
         await Playlist.addVideo(playlist.id, req.body.videos[i], i + 1);
@@ -3816,7 +4425,7 @@ app.post('/api/playlists', isAuthenticated, [
         await Playlist.addAudio(playlist.id, req.body.audios[i], i + 1);
       }
     }
-    
+
     res.json({ success: true, playlist });
   } catch (error) {
     console.error('Error creating playlist:', error);
@@ -3833,9 +4442,9 @@ app.get('/api/playlists/:id', isAuthenticated, async (req, res) => {
     if (playlist.user_id !== req.session.userId) {
       return res.status(403).json({ success: false, error: 'Not authorized' });
     }
-    
+
     playlist.shuffle = playlist.is_shuffle;
-    
+
     res.json({ success: true, playlist });
   } catch (error) {
     console.error('Error fetching playlist:', error);
@@ -3867,7 +4476,7 @@ app.put('/api/playlists/:id', isAuthenticated, [
     };
 
     const updatedPlaylist = await Playlist.update(req.params.id, updateData);
-    
+
     if (req.body.videos && Array.isArray(req.body.videos)) {
       const existingVideos = await Playlist.findByIdWithVideos(req.params.id);
       if (existingVideos && existingVideos.videos) {
@@ -3875,7 +4484,7 @@ app.put('/api/playlists/:id', isAuthenticated, [
           await Playlist.removeVideo(req.params.id, video.id);
         }
       }
-      
+
       for (let i = 0; i < req.body.videos.length; i++) {
         await Playlist.addVideo(req.params.id, req.body.videos[i], i + 1);
       }
@@ -3887,11 +4496,64 @@ app.put('/api/playlists/:id', isAuthenticated, [
         await Playlist.addAudio(req.params.id, req.body.audios[i], i + 1);
       }
     }
-    
+
     res.json({ success: true, playlist: updatedPlaylist });
   } catch (error) {
     console.error('Error updating playlist:', error);
     res.status(500).json({ success: false, error: 'Failed to update playlist' });
+  }
+});
+
+// Delete all playlists - MUST be before /api/playlists/:id
+app.delete('/api/playlists/delete-all', isAuthenticated, async (req, res) => {
+  try {
+    const userId = req.session.userId;
+    const playlists = await Playlist.findAll(userId);
+
+    if (!playlists || playlists.length === 0) {
+      return res.json({ success: true, message: 'No playlists to delete', deletedCount: 0 });
+    }
+
+    let deletedCount = 0;
+
+    // Delete each playlist along with its videos and audios
+    for (const playlist of playlists) {
+      try {
+        // Clear playlist videos first
+        await new Promise((resolve, reject) => {
+          db.run('DELETE FROM playlist_videos WHERE playlist_id = ?', [playlist.id], (err) => {
+            if (err) console.error(`Error clearing videos for playlist ${playlist.id}:`, err.message);
+            resolve();
+          });
+        });
+
+        // Clear playlist audios
+        await new Promise((resolve, reject) => {
+          db.run('DELETE FROM playlist_audios WHERE playlist_id = ?', [playlist.id], (err) => {
+            if (err) console.error(`Error clearing audios for playlist ${playlist.id}:`, err.message);
+            resolve();
+          });
+        });
+
+        // Delete the playlist
+        await Playlist.delete(playlist.id);
+        deletedCount++;
+        console.log(`[Delete All Playlists] Deleted playlist: ${playlist.id} - ${playlist.name}`);
+      } catch (err) {
+        console.error(`Error deleting playlist ${playlist.id}:`, err.message);
+      }
+    }
+
+    console.log(`[Delete All Playlists] User ${userId} deleted ${deletedCount} playlists`);
+
+    res.json({
+      success: true,
+      message: `Successfully deleted ${deletedCount} playlists`,
+      deletedCount
+    });
+  } catch (error) {
+    console.error('Error deleting all playlists:', error);
+    res.status(500).json({ success: false, error: 'Failed to delete all playlists' });
   }
 });
 
@@ -3937,7 +4599,7 @@ app.post('/api/playlists/:id/videos', isAuthenticated, [
 
     const position = await Playlist.getNextPosition(req.params.id);
     await Playlist.addVideo(req.params.id, req.body.videoId, position);
-    
+
     res.json({ success: true, message: 'Video added to playlist' });
   } catch (error) {
     console.error('Error adding video to playlist:', error);
@@ -4038,7 +4700,7 @@ app.get('/rotations', isAuthenticated, async (req, res) => {
     const youtubeChannels = await YoutubeChannel.findAll(req.session.userId);
     const isYoutubeConnected = youtubeChannels.length > 0;
     const defaultChannel = youtubeChannels.find(c => c.is_default) || youtubeChannels[0];
-    
+
     res.render('rotations', {
       title: 'Stream Rotations',
       active: 'rotations',
@@ -4087,17 +4749,17 @@ app.get('/api/rotations/:id', isAuthenticated, async (req, res) => {
 app.post('/api/rotations', isAuthenticated, uploadThumbnail.array('thumbnails'), async (req, res) => {
   try {
     const { name, repeat_mode, start_time, end_time, items, youtube_channel_id } = req.body;
-    
+
     const parsedItems = typeof items === 'string' ? JSON.parse(items) : items;
-    
+
     if (!name || !parsedItems || parsedItems.length === 0) {
       return res.status(400).json({ success: false, error: 'Name and at least one item are required' });
     }
-    
+
     if (!start_time || !end_time) {
       return res.status(400).json({ success: false, error: 'Start time and end time are required' });
     }
-    
+
     const rotation = await Rotation.create({
       user_id: req.session.userId,
       name,
@@ -4107,21 +4769,21 @@ app.post('/api/rotations', isAuthenticated, uploadThumbnail.array('thumbnails'),
       repeat_mode: repeat_mode || 'daily',
       youtube_channel_id: youtube_channel_id || null
     });
-    
+
     const uploadedFiles = req.files || [];
-    
+
     for (let i = 0; i < parsedItems.length; i++) {
       const item = parsedItems[i];
       const thumbnailFile = uploadedFiles[i];
-      
+
       let thumbnailPath = null;
       let originalThumbnailPath = null;
       if (thumbnailFile && thumbnailFile.size > 0) {
         const originalFilename = thumbnailFile.filename;
         const thumbFilename = `thumb-${path.parse(originalFilename).name}.jpg`;
-        
+
         originalThumbnailPath = originalFilename;
-        
+
         try {
           await generateImageThumbnail(thumbnailFile.path, thumbFilename);
           thumbnailPath = thumbFilename;
@@ -4130,7 +4792,7 @@ app.post('/api/rotations', isAuthenticated, uploadThumbnail.array('thumbnails'),
           thumbnailPath = originalFilename;
         }
       }
-      
+
       await Rotation.addItem({
         rotation_id: rotation.id,
         order_index: item.order_index,
@@ -4144,7 +4806,7 @@ app.post('/api/rotations', isAuthenticated, uploadThumbnail.array('thumbnails'),
         category: item.category || '22'
       });
     }
-    
+
     res.json({ success: true, rotation });
   } catch (error) {
     console.error('Error creating rotation:', error);
@@ -4161,11 +4823,11 @@ app.put('/api/rotations/:id', isAuthenticated, uploadThumbnail.array('thumbnails
     if (rotation.user_id !== req.session.userId) {
       return res.status(403).json({ success: false, error: 'Not authorized' });
     }
-    
+
     const { name, repeat_mode, start_time, end_time, items, youtube_channel_id } = req.body;
-    
+
     const parsedItems = typeof items === 'string' ? JSON.parse(items) : items;
-    
+
     await Rotation.update(req.params.id, {
       name,
       is_loop: true,
@@ -4174,26 +4836,26 @@ app.put('/api/rotations/:id', isAuthenticated, uploadThumbnail.array('thumbnails
       repeat_mode: repeat_mode || 'daily',
       youtube_channel_id: youtube_channel_id || null
     });
-    
+
     const existingItems = await Rotation.getItemsByRotationId(req.params.id);
     for (const item of existingItems) {
       await Rotation.deleteItem(item.id);
     }
-    
+
     const uploadedFiles = req.files || [];
-    
+
     for (let i = 0; i < parsedItems.length; i++) {
       const item = parsedItems[i];
       const thumbnailFile = uploadedFiles[i];
-      
+
       let thumbnailPath = item.thumbnail_path || null;
       let originalThumbnailPath = item.original_thumbnail_path || null;
       if (thumbnailFile && thumbnailFile.size > 0) {
         const originalFilename = thumbnailFile.filename;
         const thumbFilename = `thumb-${path.parse(originalFilename).name}.jpg`;
-        
+
         originalThumbnailPath = originalFilename;
-        
+
         try {
           await generateImageThumbnail(thumbnailFile.path, thumbFilename);
           thumbnailPath = thumbFilename;
@@ -4202,7 +4864,7 @@ app.put('/api/rotations/:id', isAuthenticated, uploadThumbnail.array('thumbnails
           thumbnailPath = originalFilename;
         }
       }
-      
+
       await Rotation.addItem({
         rotation_id: req.params.id,
         order_index: item.order_index,
@@ -4216,7 +4878,7 @@ app.put('/api/rotations/:id', isAuthenticated, uploadThumbnail.array('thumbnails
         category: item.category || '22'
       });
     }
-    
+
     res.json({ success: true, message: 'Rotation updated' });
   } catch (error) {
     console.error('Error updating rotation:', error);
@@ -4233,11 +4895,11 @@ app.delete('/api/rotations/:id', isAuthenticated, async (req, res) => {
     if (rotation.user_id !== req.session.userId) {
       return res.status(403).json({ success: false, error: 'Not authorized' });
     }
-    
+
     if (rotation.status === 'active') {
       await rotationService.stopRotation(req.params.id);
     }
-    
+
     await Rotation.delete(req.params.id, req.session.userId);
     res.json({ success: true, message: 'Rotation deleted' });
   } catch (error) {
@@ -4255,7 +4917,7 @@ app.post('/api/rotations/:id/activate', isAuthenticated, async (req, res) => {
     if (rotation.user_id !== req.session.userId) {
       return res.status(403).json({ success: false, error: 'Not authorized' });
     }
-    
+
     const result = await rotationService.activateRotation(req.params.id);
     res.json(result);
   } catch (error) {
@@ -4273,7 +4935,7 @@ app.post('/api/rotations/:id/pause', isAuthenticated, async (req, res) => {
     if (rotation.user_id !== req.session.userId) {
       return res.status(403).json({ success: false, error: 'Not authorized' });
     }
-    
+
     const result = await rotationService.pauseRotation(req.params.id);
     res.json(result);
   } catch (error) {
@@ -4291,7 +4953,7 @@ app.post('/api/rotations/:id/stop', isAuthenticated, async (req, res) => {
     if (rotation.user_id !== req.session.userId) {
       return res.status(403).json({ success: false, error: 'Not authorized' });
     }
-    
+
     const result = await rotationService.stopRotation(req.params.id);
     res.json(result);
   } catch (error) {
@@ -4307,7 +4969,7 @@ const server = app.listen(port, '0.0.0.0', async () => {
     console.error('Failed to initialize database:', error);
     process.exit(1);
   }
-  
+
   const ipAddresses = getLocalIpAddresses();
   console.log(`StreamFlow running at:`);
   if (ipAddresses && ipAddresses.length > 0) {
